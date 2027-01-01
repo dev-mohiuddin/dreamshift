@@ -1239,6 +1239,56 @@ export function lastEventAt(taskId: string): number {
   return lastAt.get(taskId) ?? (storedEvents(taskId), lastAt.get(taskId) ?? 0);
 }
 
+/** The newest event time without loading the chat. A loaded list already keeps the max; otherwise the file's tail. */
+export function newestEventAt(taskId: string): number {
+  if (events.has(taskId)) return lastAt.get(taskId) ?? 0;
+  const at = tailNewestAt(taskId);
+  if (at !== null) return at;
+  return lastEventAt(taskId);
+}
+
+const NEWEST_AT_TAIL = 64 * 1024;
+
+/** Max `at` of complete event lines in the file's tail, or null when the tail cannot tell. */
+function tailNewestAt(taskId: string): number | null {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(eventsFile(taskId), 'r');
+    const size = fs.fstatSync(fd).size;
+    if (size === 0) return 0;
+    const len = Math.min(size, NEWEST_AT_TAIL);
+    const buf = Buffer.alloc(len);
+    const n = fs.readSync(fd, buf, 0, len, size - len);
+    let text = buf.toString('utf8', 0, n);
+    if (len < size) {
+      const nl = text.indexOf('\n');
+      if (nl < 0) return null;
+      text = text.slice(nl + 1);
+    }
+    let max = 0;
+    let saw = false;
+    for (const line of text.split('\n')) {
+      if (!line) continue;
+      try {
+        const rec = JSON.parse(line) as { at?: unknown; patch?: unknown };
+        if (rec.patch === undefined && typeof rec.at === 'number' && Number.isFinite(rec.at)) {
+          saw = true;
+          if (rec.at > max) max = rec.at;
+        }
+      } catch {
+        // a line cut off by a crash, or the empty one after the last newline
+      }
+    }
+    if (saw) return max;
+    return len < size ? null : 0;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 /** Drops the event lists nobody used for `idleMs` from memory (their file has every line): not a working task's, not
  *  one with lines still waiting to be written. Returns how many it dropped. */
 export function sweepEvents(idleMs = EVENTS_IDLE_MS, now = performance.now()): number {

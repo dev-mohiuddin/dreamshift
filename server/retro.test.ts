@@ -187,3 +187,98 @@ test('a night whose only news is nightly care\'s own morning card, open or answe
   store.addEvent(id, { kind: 'user', text: 'Apply all (Recommended)', by: 'person', mode: 'continue' });
   assert.equal(nightWork(nightSignals(null, lastRun, Date.now(), id)), null, 'the answer to it');
 });
+
+test('a quiet-night check leaves chats whose newest event is older than the last run unread', () => {
+  const data = process.env.TASKDESK_DATA!;
+  const eventsFile = (id: string) => path.join(data, 'events', `${id}.jsonl`);
+  const old = store.createTask({ prompt: 'old', cwd: dir, model: 'm', title: 'Old chat' });
+  store.updateTask(old.id, { status: 'archived', plan: null });
+  const oldAt = Date.now() - 3 * 864e5;
+  fs.writeFileSync(eventsFile(old.id), `${JSON.stringify({ id: 'old1', at: oldAt, kind: 'user', text: 'last week', by: 'person', mode: 'continue' })}\n`);
+  const live = store.createTask({ prompt: 'today', cwd: dir, model: 'm', title: 'Today' });
+  store.addEvent(live.id, { kind: 'user', text: 'please look at this', by: 'person', mode: 'continue' });
+  store.sweepEvents(0);
+  const lastRun = Date.now() - 864e5;
+  const signals = nightSignals(null, lastRun, Date.now());
+  assert.equal(store.eventsLoaded(old.id), false, 'an archived chat with nothing new stays out of memory');
+  assert.ok(signals.messages >= 1, 'a message since the last run still counts');
+  store.sweepEvents(0);
+  retroEpisodes(null, lastRun);
+  assert.equal(store.eventsLoaded(old.id), false, 'the episode list skips the same chat');
+});
+
+test('newest event time for the quiet-night skip: missing, empty, torn, CRLF, bad JSON, huge last line, out of order, append', () => {
+  const data = process.env.TASKDESK_DATA!;
+  const eventsFile = (id: string) => path.join(data, 'events', `${id}.jsonl`);
+  const archived = (title: string) => {
+    const t = store.createTask({ prompt: title, cwd: dir, model: 'm', title });
+    store.updateTask(t.id, { status: 'archived', plan: null });
+    return t;
+  };
+  const lastRun = Date.now() - 864e5;
+
+  const missing = archived('missing');
+  assert.equal(store.newestEventAt(missing.id), 0);
+  assert.equal(store.eventsLoaded(missing.id), false);
+
+  const empty = archived('empty');
+  fs.writeFileSync(eventsFile(empty.id), '');
+  assert.equal(store.newestEventAt(empty.id), 0);
+
+  const torn = archived('torn');
+  fs.writeFileSync(eventsFile(torn.id), `${JSON.stringify({ id: 'a', at: lastRun - 10, kind: 'assistant', text: 'old' })}\n{"id":"b","at":${lastRun + 10}`);
+  assert.equal(store.newestEventAt(torn.id), lastRun - 10, 'a half-written last line is ignored');
+
+  const crlf = archived('crlf');
+  fs.writeFileSync(eventsFile(crlf.id), `${JSON.stringify({ id: 'a', at: lastRun + 5, kind: 'assistant', text: 'ok' })}\r\n`);
+  assert.equal(store.newestEventAt(crlf.id), lastRun + 5);
+
+  const bad = archived('bad');
+  fs.writeFileSync(eventsFile(bad.id), `${JSON.stringify({ id: 'a', at: lastRun + 7, kind: 'assistant', text: 'ok' })}\nnot-json\n`);
+  assert.equal(store.newestEventAt(bad.id), lastRun + 7);
+
+  const huge = archived('huge');
+  fs.writeFileSync(eventsFile(huge.id), `${JSON.stringify({ id: 'a', at: lastRun - 50, kind: 'assistant', text: 'old' })}\n${JSON.stringify({ id: 'b', at: lastRun + 50, kind: 'assistant', text: 'x'.repeat(70_000) })}\n`);
+  assert.equal(store.newestEventAt(huge.id), lastRun + 50, 'a last line past the tail falls back to a full read');
+
+  const ooo = archived('ooo');
+  fs.writeFileSync(eventsFile(ooo.id), [
+    JSON.stringify({ id: 'a', at: lastRun + 20, kind: 'user', text: 'new', by: 'person', mode: 'continue' }),
+    JSON.stringify({ id: 'b', kind: 'assistant', text: 'no at' }),
+    JSON.stringify({ id: 'c', at: 'nope', kind: 'assistant', text: 'bad at' }),
+    JSON.stringify({ id: 'd', at: lastRun - 20, kind: 'assistant', text: 'old last' }),
+  ].join('\n') + '\n');
+  assert.equal(store.newestEventAt(ooo.id), lastRun + 20, 'the newest time wins, not the last line');
+  store.sweepEvents(0);
+  nightSignals(null, lastRun, Date.now());
+  assert.equal(store.eventsLoaded(ooo.id), true, 'an earlier event in the window still loads the chat');
+
+  const bound = archived('bound');
+  fs.writeFileSync(eventsFile(bound.id), `${JSON.stringify({ id: 'a', at: lastRun, kind: 'user', text: 'exact', by: 'person', mode: 'continue' })}\n`);
+  store.sweepEvents(0);
+  nightSignals(null, lastRun, Date.now());
+  assert.equal(store.eventsLoaded(bound.id), true, 'an event at the last-run time is in the window');
+
+  const gone = archived('gone');
+  fs.writeFileSync(eventsFile(gone.id), `${JSON.stringify({ id: 'a', at: lastRun - 5, kind: 'assistant', text: 'x' })}\n`);
+  assert.equal(store.newestEventAt(gone.id), lastRun - 5);
+  fs.unlinkSync(eventsFile(gone.id));
+  assert.equal(store.newestEventAt(gone.id), 0);
+
+  const live = store.createTask({ prompt: 'append', cwd: dir, model: 'm', title: 'append' });
+  fs.writeFileSync(eventsFile(live.id), `${JSON.stringify({ id: 'a', at: lastRun - 100, kind: 'user', text: 'old', by: 'person', mode: 'continue' })}\n`);
+  store.sweepEvents(0);
+  store.addEvent(live.id, { kind: 'user', text: 'new', by: 'person', mode: 'continue' });
+  store.sweepEvents(0);
+  assert.ok(store.newestEventAt(live.id) >= lastRun, 'an append updates the newest time');
+  nightSignals(null, lastRun, Date.now());
+  assert.equal(store.eventsLoaded(live.id), true, 'a new message is not skipped');
+
+  const secret = store.createTask({ prompt: 'secret', cwd: dir, model: 'm', title: 'secret', incognito: true });
+  store.addEvent(secret.id, { kind: 'user', text: 'hidden work', by: 'person', mode: 'continue' });
+  store.sweepEvents(0);
+  const before = nightSignals(null, lastRun, Date.now()).messages;
+  store.sweepEvents(0);
+  assert.equal(store.eventsLoaded(secret.id), false, 'an incognito chat is not read');
+  assert.equal(nightSignals(null, lastRun, Date.now()).messages, before);
+});
