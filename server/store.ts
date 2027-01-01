@@ -1239,6 +1239,49 @@ export function lastEventAt(taskId: string): number {
   return lastAt.get(taskId) ?? (storedEvents(taskId), lastAt.get(taskId) ?? 0);
 }
 
+/** The newest event's time without loading the chat: the kept lastAt, else the file's last complete event line.
+ *  A chat whose file ends in one huge line falls back to a full read. */
+export function newestEventAt(taskId: string): number {
+  const known = lastAt.get(taskId);
+  if (known !== undefined) return known;
+  const at = tailLastAt(taskId);
+  if (at !== null) {
+    lastAt.set(taskId, at);
+    return at;
+  }
+  return lastEventAt(taskId);
+}
+
+/** How much of a chat file the tail read takes: enough for a normal last event, not a whole history. */
+const LAST_AT_TAIL = 64 * 1024;
+
+/** The last event time from the end of the file, or null when the tail cannot tell (then the caller reads the chat). */
+function tailLastAt(taskId: string): number | null {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(eventsFile(taskId), 'r');
+    const size = fs.fstatSync(fd).size;
+    if (size === 0) return 0;
+    const len = Math.min(size, LAST_AT_TAIL);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);
+    let text = buf.toString('utf8');
+    if (len < size) {
+      const nl = text.indexOf('\n');
+      if (nl < 0) return null;
+      text = text.slice(nl + 1);
+    }
+    const at = lastLineAt(text);
+    if (at > 0) return at;
+    return len < size ? null : 0;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 /** Drops the event lists nobody used for `idleMs` from memory (their file has every line): not a working task's, not
  *  one with lines still waiting to be written. Returns how many it dropped. */
 export function sweepEvents(idleMs = EVENTS_IDLE_MS, now = performance.now()): number {

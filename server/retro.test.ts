@@ -187,3 +187,21 @@ test('a night whose only news is nightly care\'s own morning card, open or answe
   store.addEvent(id, { kind: 'user', text: 'Apply all (Recommended)', by: 'person', mode: 'continue' });
   assert.equal(nightWork(nightSignals(null, lastRun, Date.now(), id)), null, 'the answer to it');
 });
+
+test('a quiet-night check leaves chats whose newest event is older than the last run unread', () => {
+  const data = process.env.TASKDESK_DATA!;
+  const old = store.createTask({ prompt: 'old', cwd: dir, model: 'm', title: 'Old chat' });
+  store.updateTask(old.id, { status: 'archived', plan: null });
+  const oldAt = Date.now() - 3 * 864e5;
+  fs.writeFileSync(path.join(data, 'events', `${old.id}.jsonl`), `${JSON.stringify({ id: 'old1', at: oldAt, kind: 'user', text: 'last week', by: 'person', mode: 'continue' })}\n`);
+  const live = store.createTask({ prompt: 'today', cwd: dir, model: 'm', title: 'Today' });
+  store.addEvent(live.id, { kind: 'user', text: 'please look at this', by: 'person', mode: 'continue' });
+  store.sweepEvents(0);
+  const lastRun = Date.now() - 864e5;
+  const signals = nightSignals(null, lastRun, Date.now());
+  assert.equal(store.eventsLoaded(old.id), false, 'an archived chat with nothing new stays out of memory');
+  assert.ok(signals.messages >= 1, 'a message since the last run still counts');
+  store.sweepEvents(0);
+  retroEpisodes(null, lastRun);
+  assert.equal(store.eventsLoaded(old.id), false, 'the episode list skips the same chat');
+});

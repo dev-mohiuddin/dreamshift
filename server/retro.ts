@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { DATA_DIR, addEvent, createTask, getEvents, getTask, listTasks, updateTask, type Task } from './store.ts';
+import { DATA_DIR, addEvent, createTask, getEvents, getTask, listTasks, newestEventAt, updateTask, type Task } from './store.ts';
 import { setAside } from './setaside.ts';
 import { isMultiplayer, listPeople, getPerson } from './people.ts';
 import { insideHome, personHome } from './authz.ts';
@@ -257,7 +257,12 @@ export function setNightly(person: string | null, on: boolean): NightlyStatus {
 /** The interruptions of one person's own tasks since a time (the retro's first step). */
 export function retroEpisodes(person: string | null, since: number, until = Date.now()) {
   const tasks = listTasks().filter((t) => !t.incognito && (person === null || t.owner === person));
-  return extract({ tasks, eventsOf: (id) => getEvents(id), person, since, until });
+  return extract({ tasks, eventsOf: eventsSince(since), person, since, until });
+}
+
+/** A chat whose newest event is older than `since` has nothing in the window: do not load its history. */
+function eventsSince(since: number) {
+  return (id: string) => (newestEventAt(id) < since ? [] : getEvents(id));
 }
 
 /** Nightly care runs at least this often, also with nothing new (the weekly memory clean-up, Sundays' checks). */
@@ -283,8 +288,9 @@ export function nightWork(s: NightSignals, now = Date.now()): string | null {
 export function nightSignals(owner: string | null, lastRunAt: number | undefined, now = Date.now(), nightlyTask?: string): NightSignals {
   const since = lastRunAt ?? now - 864e5;
   const tasks = listTasks().filter((t) => !t.incognito && (owner === null || t.owner === owner) && t.id !== nightlyTask);
-  const episodes = extract({ tasks, eventsOf: (id) => getEvents(id), person: owner, since, until: now }).episodes.length;
-  const messages = dayMessages(tasks, (id) => getEvents(id), owner, since, { max: 1 }).messages;
+  const eventsOf = eventsSince(since);
+  const episodes = extract({ tasks, eventsOf, person: owner, since, until: now }).episodes.length;
+  const messages = dayMessages(tasks, eventsOf, owner, since, { max: 1 }).messages;
   const openFailures = loadCare(owner).failures.filter((f) => !f.fixedAt && !f.cause).length;
   let updateProblem = false;
   try {
