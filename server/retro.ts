@@ -260,7 +260,6 @@ export function retroEpisodes(person: string | null, since: number, until = Date
   return extract({ tasks, eventsOf: eventsSince(since), person, since, until });
 }
 
-/** A chat whose newest event is older than `since` has nothing in the window: do not load its history. */
 function eventsSince(since: number) {
   return (id: string) => (newestEventAt(id) < since ? [] : getEvents(id));
 }
